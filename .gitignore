@@ -16,3 +16,8 @@ __pycache__/
 .vscode/
 .idea/
 
+
+# Atelier 6 : artefacts de build du package
+dist/
+build/
+*.egg-info/
