@@ -268,7 +268,7 @@ Rien n'a changé pour l'utilisateur ; aucun `InconsistentVersionWarning` dans le
 - `docs/adr/005-packaging.md` : `>=` vs `==`, modèle hors du package.
 - `docs/etude-de-conception.md` : neuf titres, section « Architecture » rédigée (schéma).
 - `.gitignore` complété : `dist/`, `build/`, `*.egg-info/` (et `.env`, `.venv/` déjà exclus).
-- Pull request `tp6` → `main` : [insérer le lien], relecteur : [à compléter].
+- Pull request `tp6` → `main` : https://github.com/qossaielaidi9/LogiAI/pull/1 — relecteur : [à compléter].
 
 ## Ticket de sortie (brouillon)
 
