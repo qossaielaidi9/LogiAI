@@ -3,7 +3,7 @@
 **Module :** Développement et déploiement d’applications intelligentes  
 **Enseignante :** Pr. Soukaina Gouraguine  
 **Année universitaire :** 2026–2027  
-**Noms :** Salma EL mansouri & jihane tahrane
+**Nom :** El Aidi Qossai
 **Groupe :** 4  
 
 > **Statut des observations :** les codes ci-dessous ont été vérifiés sur le projet corrigé au moyen de `pytest` et `TestClient` dans l'environnement de préparation. Les manipulations dans le navigateur, l'état Git et le lien de pull request doivent être confirmés sur votre ordinateur avant la remise. Ne pas confondre « prévu » et « observé ».
@@ -178,3 +178,100 @@ La page affiche :
 Conclusion : les origines CORS sont correctement limitées.
 L'authentification reste nécessaire indépendamment de CORS.
 
+
+---
+
+# COMPTE_RENDU — Atelier 6 : faire de LogiAI un package
+
+**Branche :** `tp6` — **Tag visé :** `tp6`
+
+## Étape 1 — Constater le problème
+
+| Commande | Prévu | Observé |
+|---|---|---|
+| `python -c "import logiai; print(logiai.__file__)"` à la racine du projet | un chemin | `...\-LogiAI-Ateliers-4-5-main\logiai\__init__.py` |
+| la même commande depuis le dossier parent (`cd ..`), sans package installé | erreur | `ModuleNotFoundError: No module named 'logiai'` |
+
+**Pour utiliser LogiAI, mon collègue doit** copier tout le dossier du projet, installer lui-même les dépendances de `requirements.txt` et lancer ses commandes *depuis ce dossier* : Python ne trouve `logiai` que parce que le dossier courant est dans `sys.path`.
+
+## Étapes 2-3 — `pyproject.toml` et installation éditable
+
+- `pyproject.toml` : nom `logiai`, version `0.1.0`, dépendances `pandas`, `numpy`, `scikit-learn`, `joblib` ; extras `api` et `dev` ; `python-dotenv` est importé dans un `try/except ImportError`, il reste donc facultatif.
+- `pip install -e ".[api,dev]"` puis `pip show logiai` → `Version: 0.1.0`.
+- Depuis le dossier parent, avec le `.venv` du projet, l'import fonctionne et pointe vers le dossier source (mode éditable).
+
+## Étape 4 — Commande `logiai-predict`
+
+`logiai/cli.py` réutilise `Predictor` de `logiai/predict.py` et `ALERT_THRESHOLD` de `logiai/config.py` ; déclarée dans `[project.scripts]` : `logiai-predict = "logiai.cli:main"`.
+
+```text
+> logiai-predict livraison.json
+Probabilité de retard : 73 % (ALERTE)
+```
+
+**Question 500 mm** (`livraison_500.json`, `pluie_mm = 500`) :
+
+```text
+> logiai-predict livraison_500.json
+Probabilité de retard : 100 % (ALERTE)
+```
+
+La commande **accepte** la valeur absurde et renvoie une prédiction, alors que l'API répond **422** (Atelier 4). La validation des bornes (`pluie_mm ≤ 100`) est faite par le schéma Pydantic `Livraison` de `logiai/api/schemas.py`, utilisé seulement par l'API ; la commande appelle directement `Predictor.predict()`, et le modèle (régression logistique) extrapole sans broncher hors du domaine d'entraînement. Amélioration possible : valider le JSON avec `Livraison.model_validate()` dans la commande.
+
+Tests : `python -m pytest` → **57 passed** (dont les 3 tests de `tests/test_package.py`). `ruff check .` → All checks passed.
+
+## Étape 5 — Wheel et livraison au collègue
+
+`python -m build` produit `dist/logiai-0.1.0-py3-none-any.whl` et `dist/logiai-0.1.0.tar.gz`. `python -m zipfile -l` montre uniquement `logiai/…` et `logiai-0.1.0.dist-info/…` : **ni `models/`, ni `data/`, ni `tests/`, ni `.env`**.
+
+`config.py` : `ROOT = Path(os.environ.get("LOGIAI_HOME", Path.cwd()))`.
+
+Collègue simulé dans un venv vierge (installation du wheel seul) :
+
+```text
+> pip install <projet>\dist\logiai-0.1.0-py3-none-any.whl
+> logiai-predict <projet>\livraison.json
+Modèle introuvable : <dossier essai>\models\model.joblib
+Définissez LOGIAI_HOME vers le dossier du projet.        (code de sortie 2)
+
+> set LOGIAI_HOME=<projet>
+> logiai-predict <projet>\livraison.json
+Probabilité de retard : 73 % (ALERTE)                   (code de sortie 0)
+```
+
+Le premier lancement échoue car le modèle n'est pas dans le wheel : `config.py` le cherche dans le dossier courant (`essai\models\model.joblib`). Avec `LOGIAI_HOME` pointant vers le projet, le modèle est trouvé et la prédiction est la même que dans le projet.
+
+## Étape 6 — Package installé dans l'image Docker
+
+```dockerfile
+COPY pyproject.toml /tmp/build/
+COPY logiai/ /tmp/build/logiai/
+RUN pip install --no-cache-dir --no-deps /tmp/build && rm -rf /tmp/build
+```
+
+- TODO 1 = `pyproject.toml` (la fiche qui décrit le package) ; TODO 2 = `--no-deps` (les dépendances viennent déjà de `requirements.txt`).
+- `requirements.txt` est désormais figé en `==` (versions du `.venv` qui a entraîné le modèle, notamment `scikit-learn==1.9.1`) ; comme `numpy==2.5.5` exige Python ≥ 3.12, l'image de base passe de `python:3.11-slim` à `python:3.12-slim`.
+Résultats observés (02/12/2026, `docker compose up -d --build`) :
+
+| Vérification | Résultat |
+|---|---|
+| `docker compose exec api python -c "import logiai; print(logiai.__file__)"` | `/usr/local/lib/python3.12/site-packages/logiai/__init__.py` |
+| `docker compose exec api ls /app` | `models`, `requirements.txt` (plus de `logiai`) |
+| `GET /health` (port 8003) | 200 |
+| `POST /v1/predict` sans clé | 401 |
+| `POST /v1/predict` avec clé utilisateur | 200, `probabilite_retard = 0.732`, alerte |
+
+Rien n'a changé pour l'utilisateur ; aucun `InconsistentVersionWarning` dans les logs. Remarque : `.dockerignore` exclut `data/`, inutile à l'API.
+
+## Étape 7 — Livrables
+
+- `docs/adr/005-packaging.md` : `>=` vs `==`, modèle hors du package.
+- `docs/etude-de-conception.md` : neuf titres, section « Architecture » rédigée (schéma).
+- `.gitignore` complété : `dist/`, `build/`, `*.egg-info/` (et `.env`, `.venv/` déjà exclus).
+- Pull request `tp6` → `main` : [insérer le lien], relecteur : [à compléter].
+
+## Ticket de sortie (brouillon)
+
+1. **Docker et le package :** le package (wheel) livre le *code Python* installable dans n'importe quel environnement Python ; Docker livre *tout l'environnement* (OS, Python, dépendances figées, package, modèle) prêt à exécuter.
+2. **`pip install -e .`** pour développer (les modifications du code sont prises en compte sans réinstaller) ; **le wheel** pour livrer (un fichier figé, versionné).
+3. **Pas dans le wheel :** le modèle (`models/`), les données (`data/`), les tests et `.env`. Il faut livrer `models/` à côté et indiquer son emplacement par `LOGIAI_HOME`, et chacun crée son propre `.env`.
